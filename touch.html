@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Shape Blasters Online</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0f1a;overflow:hidden;font-family:system-ui,Arial,sans-serif;color:#fff;touch-action:none;-webkit-user-select:none;user-select:none}
+  canvas{display:block;margin:auto;background:#10162a;max-width:100vw;max-height:100vh}
+  #menu{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0b0f1aee;z-index:5}
+  #box{background:#161d36;padding:32px 40px;border-radius:16px;text-align:center;min-width:300px;box-shadow:0 0 40px #4cc9f044}
+  h1{margin:0 0 6px;color:#4cc9f0;font-size:40px;letter-spacing:2px}
+  p{color:#aab;margin:6px 0 18px}
+  input,button{font-size:18px;padding:12px 16px;border-radius:10px;border:0;margin:6px 4px;font-family:inherit}
+  input{background:#0b0f1a;color:#fff;border:2px solid #2b3a67;text-align:center;width:180px;-webkit-user-select:text;user-select:text}
+  button{background:#4cc9f0;color:#06121f;font-weight:700;cursor:pointer}
+  button.alt{background:#f72585;color:#fff}
+  #err{color:#ef476f;min-height:22px}
+  #touch{position:fixed;inset:0;pointer-events:none;z-index:3;display:none}
+  #stick{position:absolute;left:30px;bottom:30px;width:150px;height:150px;border-radius:50%;background:#ffffff18;border:2px solid #ffffff44;pointer-events:auto}
+  #knob{position:absolute;left:45px;top:45px;width:60px;height:60px;border-radius:50%;background:#4cc9f0aa}
+  #fire{position:absolute;right:30px;bottom:40px;width:130px;height:130px;border-radius:50%;background:#f7258588;border:2px solid #fff6;pointer-events:auto;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:22px}
+  #startbtn{position:absolute;left:50%;bottom:30px;transform:translateX(-50%);pointer-events:auto;display:none;font-size:24px;padding:16px 36px}
+</style>
+</head>
+<body>
+<div id="menu"><div id="box">
+  <h1>SHAPE BLASTERS</h1>
+  <p>Online arena shooter. Up to 6 players.</p>
+  <input id="name" maxlength="12" placeholder="Your name"><br>
+  <button id="create">Create room</button><br>
+  <input id="code" maxlength="4" placeholder="Room code" style="text-transform:uppercase">
+  <button id="join" class="alt">Join</button>
+  <div id="err"></div>
+  <p style="font-size:13px">Keyboard: WASD move, mouse aim and shoot. Touch: stick to move, button to shoot.</p>
+</div></div>
+<canvas id="c" width="960" height="600"></canvas>
+<div id="touch">
+  <div id="stick"><div id="knob"></div></div>
+  <div id="fire">SHOOT</div>
+  <button id="startbtn">START</button>
+</div>
+<script>
+(()=>{
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const W=960,H=600;
+const WALLS=[{x:200,y:150,w:30,h:120},{x:730,y:330,w:30,h:120},{x:440,y:260,w:80,h:80},{x:200,y:420,w:120,h:30},{x:640,y:150,w:120,h:30}];
+const keys={},mouse={x:W/2,y:H/2,down:false};
+const isTouch=('ontouchstart' in window)||navigator.maxTouchPoints>0;
+const tj={x:0,y:0,active:false,ang:0,fire:false};
+let ws=null,myId=null,roomCode='',snap=null,parts=[],shake=0,sound=true,lastSent='';
+const rand=(a,b)=>Math.random()*(b-a)+a;
+
+let ac;
+function beep(f,d,t='square',v=0.04){
+  if(!sound)return;
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();
+  const o=ac.createOscillator(),g=ac.createGain();o.type=t;o.frequency.value=f;g.gain.value=v;
+  o.connect(g);g.connect(ac.destination);o.start();
+  g.gain.exponentialRampToValueAtTime(0.0001,ac.currentTime+d);o.stop(ac.currentTime+d);}catch(e){}
+}
+
+function connect(then){
+  const proto=location.protocol==='https:'?'wss://':'ws://';
+  ws=new WebSocket(proto+location.host);
+  ws.onopen=then;
+  ws.onmessage=ev=>{
+    const m=JSON.parse(ev.data);
+    if(m.t==='joined'){myId=m.id;roomCode=m.code;document.getElementById('menu').style.display='none';
+      if(isTouch)document.getElementById('touch').style.display='block';}
+    else if(m.t==='error'){document.getElementById('err').textContent=m.msg;}
+    else if(m.t==='state'){snap=m;for(const e of m.events)handleEvent(e);updateStartBtn();}
+  };
+  ws.onclose=()=>{snap=null;myId=null;document.getElementById('menu').style.display='flex';
+    document.getElementById('touch').style.display='none';
+    document.getElementById('err').textContent='Disconnected. Try again.';};
+}
+function handleEvent(e){
+  if(e.t==='shot')beep(e.id===myId?520:340,0.06);
+  else if(e.t==='hit'){burst(e.x,e.y,e.color,6);beep(180,0.05,'sawtooth');}
+  else if(e.t==='kill'){burst(e.x,e.y,e.color,30);shake=10;beep(90,0.3,'sawtooth',0.07);}
+  else if(e.t==='pickup')beep(880,0.1,'sine',0.05);
+  else if(e.t==='over')beep(220,0.5,'sawtooth');
+}
+function burst(x,y,c,n){for(let i=0;i<n;i++){const a=rand(0,6.28),s=rand(1,5);
+  parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:rand(20,40),c});}}
+
+document.getElementById('create').onclick=()=>{
+  const name=document.getElementById('name').value;
+  connect(()=>ws.send(JSON.stringify({t:'create',name})));
+};
+document.getElementById('join').onclick=()=>{
+  const name=document.getElementById('name').value,code=document.getElementById('code').value;
+  connect(()=>ws.send(JSON.stringify({t:'join',name,code})));
+};
+
+// start button (touch): host starts a match, or rematch
+const startBtn=document.getElementById('startbtn');
+function updateStartBtn(){
+  if(!isTouch||!snap){startBtn.style.display='none';return;}
+  const host=snap.host===myId;
+  const show=host&&(snap.state==='lobby'||snap.state==='over');
+  startBtn.style.display=show?'block':'none';
+  startBtn.textContent=snap.state==='over'?'REMATCH':'START';
+}
+startBtn.addEventListener('touchstart',e=>{e.preventDefault();if(ws)ws.send(JSON.stringify({t:'start'}));});
+startBtn.addEventListener('click',()=>{if(ws)ws.send(JSON.stringify({t:'start'}));});
+
+// keyboard
+addEventListener('keydown',e=>{
+  if(document.activeElement.tagName==='INPUT')return;
+  keys[e.key.toLowerCase()]=true;
+  if(e.key.toLowerCase()==='m')sound=!sound;
+  if(e.key==='Enter'&&snap&&ws){
+    if(snap.state==='lobby'||snap.state==='over')ws.send(JSON.stringify({t:'start'}));
+  }
+  if(e.key.toLowerCase()==='l'&&snap&&snap.state==='over')ws.send(JSON.stringify({t:'lobby'}));
+});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+cv.addEventListener('mousemove',e=>{const r=cv.getBoundingClientRect();
+  mouse.x=(e.clientX-r.left)*W/r.width;mouse.y=(e.clientY-r.top)*H/r.height;});
+cv.addEventListener('mousedown',()=>mouse.down=true);
+addEventListener('mouseup',()=>mouse.down=false);
+
+// touch: move stick
+const stick=document.getElementById('stick'),knob=document.getElementById('knob'),fire=document.getElementById('fire');
+let stickId=null;
+function stickMove(t){
+  const r=stick.getBoundingClientRect();
+  const cx=r.left+r.width/2,cy=r.top+r.height/2;
+  let dx=t.clientX-cx,dy=t.clientY-cy;
+  const max=r.width/2,len=Math.hypot(dx,dy);
+  if(len>max){dx=dx/len*max;dy=dy/len*max;}
+  tj.x=dx/max;tj.y=dy/max;tj.active=len>12;
+  if(tj.active)tj.ang=Math.atan2(dy,dx);
+  knob.style.left=(45+dx)+'px';knob.style.top=(45+dy)+'px';
+}
+function stickEnd(){stickId=null;tj.x=0;tj.y=0;tj.active=false;knob.style.left='45px';knob.style.top='45px';}
+stick.addEventListener('touchstart',e=>{e.preventDefault();const t=e.changedTouches[0];stickId=t.identifier;stickMove(t);},{passive:false});
+stick.addEventListener('touchmove',e=>{e.preventDefault();for(const t of e.changedTouches)if(t.identifier===stickId)stickMove(t);},{passive:false});
+stick.addEventListener('touchend',e=>{for(const t of e.changedTouches)if(t.identifier===stickId)stickEnd();});
+stick.addEventListener('touchcancel',stickEnd);
+// touch: fire
+fire.addEventListener('touchstart',e=>{e.preventDefault();tj.fire=true;},{passive:false});
+fire.addEventListener('touchend',()=>tj.fire=false);
+fire.addEventListener('touchcancel',()=>tj.fire=false);
+
+// send input
+setInterval(()=>{
+  if(!ws||ws.readyState!==1||!snap)return;
+  const me=snap.players.find(p=>p.id===myId);
+  let ang=me?Math.atan2(mouse.y-me.y,mouse.x-me.x):0;
+  let up=keys['w']||keys['arrowup'],down=keys['s']||keys['arrowdown'];
+  let left=keys['a']||keys['arrowleft'],right=keys['d']||keys['arrowright'];
+  let shoot=mouse.down||keys[' '];
+  if(isTouch&&(tj.active||tj.fire)){
+    if(tj.active){
+      right=tj.x>0.3;left=tj.x<-0.3;down=tj.y>0.3;up=tj.y<-0.3;
+      ang=tj.ang;
+    }
+    if(tj.fire)shoot=true;
+  }else if(isTouch&&me){ang=me.ang;}
+  const msg=JSON.stringify({t:'input',up,down,left,right,shoot,ang:+ang.toFixed(2)});
+  if(msg!==lastSent||Math.random()<0.2){ws.send(msg);lastSent=msg;}
+},33);
+
+// drawing
+function text(t,x,y,s,c='#fff',a='center'){ctx.fillStyle=c;ctx.font='bold '+s+'px system-ui,Arial';ctx.textAlign=a;ctx.fillText(t,x,y);}
+function drawPlayer(p){
+  ctx.save();ctx.translate(p.x,p.y);ctx.rotate(p.ang);
+  ctx.fillStyle=p.color;ctx.shadowColor=p.color;ctx.shadowBlur=p.rapid?26:14;
+  if(p.inv&&Math.floor(Date.now()/100)%2)ctx.globalAlpha=0.4;
+  const r=16;ctx.beginPath();
+  if(p.shape==='circle')ctx.arc(0,0,r,0,6.28);
+  else if(p.shape==='triangle'){ctx.moveTo(r+4,0);ctx.lineTo(-r,r);ctx.lineTo(-r,-r);ctx.closePath();}
+  else if(p.shape==='square')ctx.rect(-r,-r,r*2,r*2);
+  else{ctx.moveTo(r+4,0);ctx.lineTo(0,r);ctx.lineTo(-r,0);ctx.lineTo(0,-r);ctx.closePath();}
+  ctx.fill();ctx.fillStyle='#fff';ctx.fillRect(r-2,-2,10,4);ctx.restore();
+  ctx.fillStyle='#222';ctx.fillRect(p.x-18,p.y-28,36,5);
+  ctx.fillStyle=p.hp>40?'#06d6a0':'#ef476f';ctx.fillRect(p.x-18,p.y-28,36*p.hp/100,5);
+  text(p.id===myId?p.name+' (you)':p.name,p.x,p.y-34,12,'#fff');
+}
+function draw(){
+  ctx.save();
+  if(shake>0.5)ctx.translate(rand(-shake,shake),rand(-shake,shake));
+  ctx.clearRect(-20,-20,W+40,H+40);
+  ctx.strokeStyle='#1a2342';
+  for(let x=0;x<W;x+=40){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();}
+  for(let y=0;y<H;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
+  ctx.fillStyle='#2b3a67';for(const w of WALLS)ctx.fillRect(w.x,w.y,w.w,w.h);
+  for(const k of snap.pickups){ctx.fillStyle=k.kind==='hp'?'#06d6a0':'#ffd166';ctx.shadowColor=ctx.fillStyle;ctx.shadowBlur=16;
+    ctx.beginPath();ctx.arc(k.x,k.y,8+Math.sin(Date.now()/150)*2,0,6.28);ctx.fill();}
+  for(const b of snap.bullets){ctx.fillStyle=b.c;ctx.shadowColor=b.c;ctx.shadowBlur=10;ctx.beginPath();ctx.arc(b.x,b.y,4,0,6.28);ctx.fill();}
+  ctx.shadowBlur=0;
+  for(const p of snap.players)drawPlayer(p);
+  ctx.shadowBlur=0;
+  for(const p of parts){p.x+=p.vx;p.y+=p.vy;p.vx*=0.95;p.vy*=0.95;p.life--;ctx.globalAlpha=Math.max(0,p.life/40);ctx.fillStyle=p.c;ctx.fillRect(p.x,p.y,3,3);}
+  ctx.globalAlpha=1;parts=parts.filter(p=>p.life>0);
+  if(shake>0)shake*=0.85;
+  ctx.restore();
+  const m=Math.floor(snap.time/60),s=snap.time%60;
+  text(m+':'+String(s).padStart(2,'0'),W/2,32,26);
+  text('Room '+snap.code,W-12,28,16,'#aab','right');
+  [...snap.players].sort((a,b)=>b.score-a.score).forEach((p,i)=>text(p.name+': '+p.score,12,28+i*22,16,p.color,'left'));
+  if(!isTouch){ctx.strokeStyle='#fff8';ctx.beginPath();ctx.arc(mouse.x,mouse.y,8,0,6.28);ctx.stroke();}
+}
+function overlay(){
+  const iAmHost=snap.host===myId;
+  if(snap.state==='lobby'){
+    ctx.fillStyle='#000b';ctx.fillRect(0,0,W,H);
+    text('ROOM CODE',W/2,150,22,'#aab');
+    text(snap.code,W/2,225,80,'#4cc9f0');
+    text('Share this code with your friends',W/2,265,18,'#aab');
+    snap.players.forEach((p,i)=>text(p.name+(p.id===snap.host?'  (host)':''),W/2,320+i*28,20,p.color));
+    const hint=iAmHost?(isTouch?'Tap START to begin the match':'Press Enter to start the match'):'Waiting for the host to start...';
+    text(hint,W/2,470,22,'#fff');
+  }else if(snap.state==='over'){
+    ctx.fillStyle='#000c';ctx.fillRect(0,0,W,H);
+    const best=[...snap.players].sort((a,b)=>b.score-a.score);
+    text('TIME UP',W/2,130,56);
+    if(best[0])text('Winner: '+best[0].name+' ('+best[0].score+' blasts)',W/2,200,30,best[0].color);
+    best.forEach((p,i)=>text(p.name+'   '+p.score+' blasts / '+p.deaths+' deaths',W/2,260+i*32,20,p.color));
+    const hint=iAmHost?(isTouch?'Tap REMATCH to play again':'Enter: rematch   |   L: back to lobby'):'Waiting for the host...';
+    text(hint,W/2,470,22,'#aab');
+  }
+}
+function loop(){
+  ctx.clearRect(0,0,W,H);
+  if(snap){draw();overlay();}
+  requestAnimationFrame(loop);
+}
+loop();
+})();
+</script>
+</body>
+</html>
