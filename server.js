@@ -4,8 +4,8 @@ const path = require('path');
 const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 3000;
-const W = 960, H = 600, TICK = 1000 / 30;
-const MATCH_SECONDS = 180, MAX_PLAYERS = 6;
+const W = 2400, H = 1500, TICK = 1000 / 30;
+const MAX_PLAYERS = 6, LIVES = 2;
 const COLORS = ['#4cc9f0', '#f72585', '#ffd166', '#06d6a0', '#b388ff', '#ff9f1c'];
 const HEROES = {
   larry:  { name: 'Laddoo Larry',   speed: 3.9, hp: 160, power: 'snack' },
@@ -15,20 +15,30 @@ const HEROES = {
   prof:   { name: 'Professor Pop',  speed: 4.6, hp: 80,  power: 'bubble' }
 };
 const GUNS = {
-  blaster: { cost: 0,  cd: 8,  speed: 18, life: 35, dmg: 20, count: 1, spread: 0 },
-  shotgun: { cost: 5,  cd: 16, speed: 16, life: 20, dmg: 13, count: 3, spread: 0.22 },
-  pistol:  { cost: 5,  cd: 3,  speed: 17, life: 30, dmg: 8,  count: 1, spread: 0.06 },
-  sniper:  { cost: 8,  cd: 28, speed: 30, life: 40, dmg: 55, count: 1, spread: 0 },
-  bouncy:  { cost: 10, cd: 12, speed: 14, life: 60, dmg: 18, count: 1, spread: 0, bounce: true },
-  rocket:  { cost: 15, cd: 40, speed: 11, life: 50, dmg: 30, count: 1, spread: 0, blast: 70 }
+  blaster: { cost: 0,  cd: 8,  speed: 18, life: 40, dmg: 20, count: 1, spread: 0 },
+  shotgun: { cost: 5,  cd: 16, speed: 16, life: 22, dmg: 13, count: 3, spread: 0.22 },
+  pistol:  { cost: 5,  cd: 3,  speed: 17, life: 32, dmg: 8,  count: 1, spread: 0.06 },
+  sniper:  { cost: 8,  cd: 28, speed: 30, life: 55, dmg: 55, count: 1, spread: 0 },
+  bouncy:  { cost: 10, cd: 12, speed: 14, life: 70, dmg: 18, count: 1, spread: 0, bounce: true },
+  rocket:  { cost: 15, cd: 40, speed: 11, life: 60, dmg: 30, count: 1, spread: 0, blast: 70 }
 };
 const GUN_KEYS = ['blaster', 'shotgun', 'pistol', 'sniper', 'bouncy', 'rocket'];
 const BOT_NAMES = ['Bot Bunty', 'Bot Pinky', 'Bot Tinku', 'Bot Chintu', 'Bot Golu'];
-const WALLS = [
-  { x: 200, y: 150, w: 30, h: 120 }, { x: 730, y: 330, w: 30, h: 120 },
-  { x: 440, y: 260, w: 80, h: 80 }, { x: 200, y: 420, w: 120, h: 30 },
-  { x: 640, y: 150, w: 120, h: 30 }
-];
+
+const WALLS = [];
+(function buildWalls() {
+  let seed = 7;
+  const r = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
+  for (let i = 0; i < 34; i++) {
+    const horizontal = r() > 0.5;
+    WALLS.push({
+      x: 150 + Math.floor(r() * (W - 400)),
+      y: 150 + Math.floor(r() * (H - 400)),
+      w: horizontal ? 120 + Math.floor(r() * 120) : 40,
+      h: horizontal ? 40 : 120 + Math.floor(r() * 120)
+    });
+  }
+})();
 
 const server = http.createServer((req, res) => {
   let file = req.url.split('?')[0];
@@ -64,13 +74,15 @@ function makeCode() {
 function cleanName(n) { return String(n || 'Player').replace(/[^\w \-]/g, '').trim().slice(0, 12) || 'Player'; }
 
 function createRoom(solo) {
-  const room = { code: makeCode(), solo: !!solo, players: new Map(), bullets: [], pickups: [], zones: [], state: 'lobby', timeLeft: MATCH_SECONDS, host: null, events: [], winner: null };
+  const room = { code: makeCode(), solo: !!solo, players: new Map(), bullets: [], pickups: [], zones: [], state: 'lobby', host: null, events: [], winner: null };
   rooms.set(room.code, room);
   return room;
 }
-function spawnPlayer(p) {
+function placePlayer(p) {
+  do { p.x = rand(60, W - 60); p.y = rand(60, H - 60); } while (hitWall(p.x, p.y, 30));
+}
+function resetStats(p) {
   const h = HEROES[p.hero];
-  do { p.x = rand(40, W - 40); p.y = rand(40, H - 40); } while (hitWall(p.x, p.y, 30));
   p.maxhp = h.hp; p.hp = h.hp; p.cd = 0; p.inv = 60; p.slow = 0; p.powerCd = 0;
 }
 function newPlayer(room, ws, name, isBot) {
@@ -81,15 +93,25 @@ function newPlayer(room, ws, name, isBot) {
     id: nextId++, ws, bot: !!isBot, name: cleanName(name), slot, color: COLORS[slot % 6],
     hero: heroKeys[Math.floor(Math.random() * heroKeys.length)],
     x: 0, y: 0, ang: 0, hp: 100, maxhp: 100, cd: 0, inv: 0, slow: 0, powerCd: 0,
-    coins: 0, gun: 'blaster', owned: ['blaster'], score: 0, deaths: 0,
+    coins: 0, gun: 'blaster', owned: ['blaster'], score: 0, lives: LIVES, alive: true,
     input: { up: 0, down: 0, left: 0, right: 0, shoot: 0, ang: 0, power: 0 },
     ai: { t: 0, mx: 0, my: 0 }
   };
-  spawnPlayer(p);
+  resetStats(p); placePlayer(p);
   room.players.set(p.id, p);
   if (!isBot && !room.host) room.host = p.id;
   if (ws) { ws.player = p; ws.room = room; }
   return p;
+}
+function checkWinner(room) {
+  if (room.state !== 'play') return;
+  const alive = [...room.players.values()].filter(p => p.alive);
+  if (alive.length <= 1 && room.players.size > 1) {
+    room.state = 'over';
+    const w = alive[0] || null;
+    room.winner = w ? { id: w.id, hero: w.hero, name: w.name } : null;
+    room.events.push({ t: 'over', hero: w ? w.hero : 'chai' });
+  }
 }
 function removePlayer(ws) {
   const room = ws.room, p = ws.player;
@@ -98,53 +120,76 @@ function removePlayer(ws) {
   const humans = [...room.players.values()].filter(x => !x.bot);
   if (humans.length === 0) { rooms.delete(room.code); return; }
   if (room.host === p.id) room.host = humans[0].id;
+  checkWinner(room);
+}
+function dropPickup(room) {
+  const px = rand(60, W - 60), py = rand(60, H - 60);
+  if (!hitWall(px, py, 14)) room.pickups.push({ x: px, y: py, kind: Math.random() < 0.7 ? 'coin' : 'hp' });
 }
 function startMatch(room) {
-  room.state = 'play'; room.timeLeft = MATCH_SECONDS; room.bullets = []; room.pickups = []; room.zones = []; room.winner = null;
+  room.state = 'play'; room.bullets = []; room.pickups = []; room.zones = []; room.winner = null;
   if (room.solo) {
     for (const p of [...room.players.values()]) if (p.bot) room.players.delete(p.id);
-    for (let i = 0; i < 3; i++) newPlayer(room, null, BOT_NAMES[i], true);
+    for (let i = 0; i < 4; i++) newPlayer(room, null, BOT_NAMES[i], true);
   }
-  for (const p of room.players.values()) { p.score = 0; p.deaths = 0; p.coins = 0; p.gun = 'blaster'; p.owned = ['blaster']; spawnPlayer(p); }
+  for (const p of room.players.values()) {
+    p.score = 0; p.coins = 0; p.gun = 'blaster'; p.owned = ['blaster']; p.lives = LIVES; p.alive = true;
+    resetStats(p); placePlayer(p);
+  }
+  for (let i = 0; i < 40; i++) dropPickup(room);
 }
-
 function fire(room, p) {
   const g = GUNS[p.gun];
   p.cd = g.cd;
   for (let i = 0; i < g.count; i++) {
     const off = g.count === 1 ? rand(-g.spread, g.spread) : (i - 1) * g.spread;
     const a = p.ang + off;
-    room.bullets.push({ x: p.x + Math.cos(a) * 16, y: p.y + Math.sin(a) * 16, vx: Math.cos(a) * g.speed, vy: Math.sin(a) * g.speed, owner: p.id, color: p.color, life: g.life, gun: p.gun, dmg: g.dmg, bounce: !!g.bounce, blast: g.blast || 0, kind: 'bullet' });
+    room.bullets.push({ x: p.x + Math.cos(a) * 20, y: p.y + Math.sin(a) * 20, vx: Math.cos(a) * g.speed, vy: Math.sin(a) * g.speed, owner: p.id, color: p.color, life: g.life, dmg: g.dmg, bounce: !!g.bounce, blast: g.blast || 0, kind: 'bullet' });
   }
-  room.events.push({ t: 'shot', id: p.id });
+  room.events.push({ t: 'shot', id: p.id, x: p.x, y: p.y });
 }
 function hurt(room, victim, dmg, ownerId) {
-  if (victim.inv > 0) return;
+  if (victim.inv > 0 || !victim.alive) return;
   victim.hp -= dmg;
   room.events.push({ t: 'hit', x: victim.x, y: victim.y, color: victim.color });
   if (victim.hp <= 0) {
     const k = room.players.get(ownerId);
-    if (k && k.id !== victim.id) { k.score++; k.coins += 2; }
-    victim.deaths++;
-    room.events.push({ t: 'kill', x: victim.x, y: victim.y, color: victim.color });
-    spawnPlayer(victim);
+    if (k && k.id !== victim.id) { k.score++; k.coins += 3; }
+    victim.lives--;
+    room.events.push({ t: 'kill', x: victim.x, y: victim.y, color: victim.color, id: victim.id, left: victim.lives });
+    if (victim.lives <= 0) {
+      victim.alive = false;
+      room.events.push({ t: 'out', id: victim.id });
+      checkWinner(room);
+    } else {
+      victim.gun = 'blaster'; victim.owned = ['blaster']; victim.coins = 0;
+      resetStats(victim); placePlayer(victim);
+    }
   }
 }
 function usePower(room, p) {
   if (p.powerCd > 0) return;
   const pw = HEROES[p.hero].power;
   p.powerCd = 240;
-  room.events.push({ t: 'power', id: p.id, hero: p.hero });
+  room.events.push({ t: 'power', id: p.id, hero: p.hero, x: p.x, y: p.y });
   if (pw === 'snack') p.hp = Math.min(p.maxhp, p.hp + 45);
   else if (pw === 'tea') room.zones.push({ kind: 'tea', x: p.x, y: p.y, r: 90, life: 60, owner: p.id });
   else if (pw === 'decoy') room.zones.push({ kind: 'decoy', x: p.x, y: p.y, r: 16, life: 150, owner: p.id, color: p.color, hero: p.hero });
   else if (pw === 'slipper') room.bullets.push({ x: p.x, y: p.y, vx: Math.cos(p.ang) * 13, vy: Math.sin(p.ang) * 13, owner: p.id, color: '#ff9f1c', life: 70, dmg: 40, bounce: true, blast: 0, kind: 'slipper' });
   else if (pw === 'bubble') room.bullets.push({ x: p.x, y: p.y, vx: Math.cos(p.ang) * 9, vy: Math.sin(p.ang) * 9, owner: p.id, color: '#9be7ff', life: 50, dmg: 10, bounce: false, blast: 0, kind: 'bubble' });
 }
+function explode(room, b) {
+  room.events.push({ t: 'boom', x: b.x, y: b.y });
+  for (const p of room.players.values()) {
+    if (p.id !== b.owner && Math.hypot(p.x - b.x, p.y - b.y) < b.blast) hurt(room, p, b.dmg, b.owner);
+  }
+  b.life = 0;
+}
+
 function botThink(room, p) {
   let target = null, bd = 1e9;
   for (const o of room.players.values()) {
-    if (o === p) continue;
+    if (o === p || !o.alive) continue;
     const d = Math.hypot(o.x - p.x, o.y - p.y);
     if (d < bd) { bd = d; target = o; }
   }
@@ -156,7 +201,8 @@ function botThink(room, p) {
   const aim = Math.atan2(target.y - p.y, target.x - p.x) + rand(-0.3, 0.3);
   i.ang = aim;
   let mx = p.ai.mx, my = p.ai.my;
-  if (bd > 260) { mx += Math.cos(aim) * 1.5; my += Math.sin(aim) * 1.5; }
+  if (bd > 500) { mx = Math.cos(aim) * 2; my = Math.sin(aim) * 2; }
+  else if (bd > 260) { mx += Math.cos(aim) * 1.5; my += Math.sin(aim) * 1.5; }
   if (bd < 120) { mx -= Math.cos(aim); my -= Math.sin(aim); }
   i.right = mx > 0.3 ? 1 : 0; i.left = mx < -0.3 ? 1 : 0; i.down = my > 0.3 ? 1 : 0; i.up = my < -0.3 ? 1 : 0;
   if (bd < 450 && Math.random() < 0.18) i.shoot = 1;
@@ -169,19 +215,9 @@ function botThink(room, p) {
 
 function tickRoom(room) {
   if (room.state !== 'play') return;
-  room.timeLeft -= 1 / 30;
-  if (room.timeLeft <= 0) {
-    room.state = 'over';
-    const best = [...room.players.values()].sort((a, b) => b.score - a.score)[0];
-    room.winner = best ? { id: best.id, hero: best.hero } : null;
-    room.events.push({ t: 'over', hero: best ? best.hero : 'chai' });
-    return;
-  }
-  if (Math.random() < 0.03 && room.pickups.length < 5) {
-    const px = rand(60, W - 60), py = rand(60, H - 60);
-    if (!hitWall(px, py, 14)) room.pickups.push({ x: px, y: py, kind: Math.random() < 0.7 ? 'coin' : 'hp' });
-  }
+  if (Math.random() < 0.05 && room.pickups.length < 60) dropPickup(room);
   for (const p of room.players.values()) {
+    if (!p.alive) continue;
     if (p.bot) botThink(room, p);
     const i = p.input, h = HEROES[p.hero];
     if (p.cd > 0) p.cd--; if (p.inv > 0) p.inv--; if (p.powerCd > 0) p.powerCd--; if (p.slow > 0) p.slow--;
@@ -190,8 +226,8 @@ function tickRoom(room) {
     const len = Math.hypot(dx, dy);
     if (len) {
       dx = dx / len * sp; dy = dy / len * sp;
-      if (!hitWall(p.x + dx, p.y, 16) && p.x + dx > 16 && p.x + dx < W - 16) p.x += dx;
-      if (!hitWall(p.x, p.y + dy, 16) && p.y + dy > 16 && p.y + dy < H - 16) p.y += dy;
+      if (!hitWall(p.x + dx, p.y, 18) && p.x + dx > 18 && p.x + dx < W - 18) p.x += dx;
+      if (!hitWall(p.x, p.y + dy, 18) && p.y + dy > 18 && p.y + dy < H - 18) p.y += dy;
     }
     p.ang = i.ang;
     if (i.shoot && p.cd <= 0) fire(room, p);
@@ -201,7 +237,7 @@ function tickRoom(room) {
     z.life--;
     if (z.kind === 'tea' && z.life % 10 === 0) {
       for (const p of room.players.values()) {
-        if (p.id !== z.owner && Math.hypot(p.x - z.x, p.y - z.y) < z.r) hurt(room, p, 7, z.owner);
+        if (p.id !== z.owner && p.alive && Math.hypot(p.x - z.x, p.y - z.y) < z.r) hurt(room, p, 7, z.owner);
       }
     }
   }
@@ -216,8 +252,8 @@ function tickRoom(room) {
     }
     if (b.life <= 0) { if (b.blast) explode(room, b); continue; }
     for (const p of room.players.values()) {
-      if (p.id === b.owner || b.life <= 0) continue;
-      if (Math.hypot(p.x - b.x, p.y - b.y) < 17) {
+      if (p.id === b.owner || !p.alive || b.life <= 0) continue;
+      if (Math.hypot(p.x - b.x, p.y - b.y) < 19) {
         b.life = 0;
         if (b.kind === 'bubble') p.slow = 150;
         if (b.blast) explode(room, b); else hurt(room, p, b.dmg, b.owner);
@@ -227,8 +263,8 @@ function tickRoom(room) {
   room.bullets = room.bullets.filter(b => b.life > 0);
   for (const pk of room.pickups) {
     for (const p of room.players.values()) {
-      if (pk.got) continue;
-      if (Math.hypot(p.x - pk.x, p.y - pk.y) < 26) {
+      if (pk.got || !p.alive) continue;
+      if (Math.hypot(p.x - pk.x, p.y - pk.y) < 28) {
         if (pk.kind === 'coin') p.coins++; else p.hp = Math.min(p.maxhp, p.hp + 40);
         pk.got = true;
         room.events.push({ t: 'pickup', id: p.id, kind: pk.kind });
@@ -237,34 +273,33 @@ function tickRoom(room) {
   }
   room.pickups = room.pickups.filter(pk => !pk.got);
 }
-function explode(room, b) {
-  room.events.push({ t: 'boom', x: b.x, y: b.y });
-  for (const p of room.players.values()) {
-    if (p.id !== b.owner && Math.hypot(p.x - b.x, p.y - b.y) < b.blast) hurt(room, p, b.dmg, b.owner);
-  }
-  b.life = 0;
-}
+const VISION = 480;
 
-function snapshot(room) {
+function snapshotFor(room, me) {
+  const all = room.state !== 'play' || !me || !me.alive;
+  const see = o => all || Math.hypot(o.x - me.x, o.y - me.y) < VISION;
   return JSON.stringify({
-    t: 'state', state: room.state, code: room.code, solo: room.solo, time: Math.max(0, Math.round(room.timeLeft)), host: room.host, winner: room.winner,
-    players: [...room.players.values()].map(p => ({
+    t: 'state', state: room.state, code: room.code, solo: room.solo, host: room.host, winner: room.winner,
+    alive: [...room.players.values()].filter(p => p.alive).length,
+    players: [...room.players.values()].filter(p => all || (me && p.id === me.id) || (p.alive && see(p))).map(p => ({
       id: p.id, name: p.name, bot: p.bot, color: p.color, hero: p.hero, x: Math.round(p.x), y: Math.round(p.y), ang: +p.ang.toFixed(2),
-      hp: p.hp, maxhp: p.maxhp, gun: p.gun, owned: p.owned, coins: p.coins, score: p.score, deaths: p.deaths, inv: p.inv > 0, slow: p.slow > 0, powerCd: p.powerCd
+      hp: p.hp, maxhp: p.maxhp, gun: p.gun, owned: p.owned, coins: p.coins, score: p.score, lives: p.lives, alive: p.alive,
+      inv: p.inv > 0, slow: p.slow > 0, powerCd: p.powerCd
     })),
-    bullets: room.bullets.map(b => ({ x: Math.round(b.x), y: Math.round(b.y), c: b.color, k: b.kind })),
-    zones: room.zones.map(z => ({ kind: z.kind, x: Math.round(z.x), y: Math.round(z.y), r: z.r, color: z.color, hero: z.hero })),
-    pickups: room.pickups,
-    events: room.events
+    bullets: room.bullets.filter(see).map(b => ({ x: Math.round(b.x), y: Math.round(b.y), c: b.color, k: b.kind })),
+    zones: room.zones.filter(see).map(z => ({ kind: z.kind, x: Math.round(z.x), y: Math.round(z.y), r: z.r, color: z.color, hero: z.hero })),
+    pickups: room.pickups.filter(see),
+    events: room.events.filter(e => e.x === undefined || see(e))
   });
 }
 
 setInterval(() => {
   for (const room of rooms.values()) {
     tickRoom(room);
-    const msg = snapshot(room);
+    for (const p of room.players.values()) {
+      if (p.ws && p.ws.readyState === 1) p.ws.send(snapshotFor(room, p));
+    }
     room.events = [];
-    for (const p of room.players.values()) if (p.ws && p.ws.readyState === 1) p.ws.send(msg);
   }
 }, TICK);
 
@@ -281,17 +316,18 @@ wss.on('connection', ws => {
       if (ws.room) return;
       const room = createRoom(m.solo);
       const p = newPlayer(room, ws, m.name, false);
-      send(ws, { t: 'joined', id: p.id, code: room.code });
+      send(ws, { t: 'joined', id: p.id, code: room.code, W, H, walls: WALLS });
     } else if (m.t === 'join') {
       if (ws.room) return;
       const room = rooms.get(String(m.code || '').toUpperCase().trim());
       if (!room || room.solo) return send(ws, { t: 'error', msg: 'Room not found. Check the code.' });
+      if (room.state === 'play') return send(ws, { t: 'error', msg: 'That match already started.' });
       if (room.players.size >= MAX_PLAYERS) return send(ws, { t: 'error', msg: 'That room is full.' });
       const p = newPlayer(room, ws, m.name, false);
-      send(ws, { t: 'joined', id: p.id, code: room.code });
-    } else if (m.t === 'hero' && ws.player && ws.room.state !== 'play') {
-      if (HEROES[m.hero]) { ws.player.hero = m.hero; spawnPlayer(ws.player); }
-    } else if (m.t === 'buy' && ws.player && ws.room.state === 'play') {
+      send(ws, { t: 'joined', id: p.id, code: room.code, W, H, walls: WALLS });
+    } else if (m.t === 'hero' && ws.player && ws.room.state === 'lobby') {
+      if (HEROES[m.hero]) { ws.player.hero = m.hero; resetStats(ws.player); }
+    } else if (m.t === 'buy' && ws.player && ws.room.state === 'play' && ws.player.alive) {
       const p = ws.player, k = m.gun;
       if (!GUNS[k]) return;
       if (p.owned.includes(k)) p.gun = k;
